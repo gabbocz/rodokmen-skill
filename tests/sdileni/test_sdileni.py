@@ -112,5 +112,14 @@ ok(not sdileni.stejne_cteni(r, ["74", "1918-01-17", "Z"], "claude-sonnet-5-5/hig
 ok(not sdileni.stejne_cteni(r, ["74", "1918-01-17", "Z"], "claude-opus-5-5/high 2026-11-16 (Petr)"), "jiný čtenář = druhé čtení")
 ok(not sdileni.stejne_cteni(r, ["75", "1918-01-17", "Z"], "claude-opus-5-5/high 2026-11-11 (Ondra)"), "jiný snímek")
 
+# doslovný opis: bez "|" zápis do indexu neodejde
+os.makedirs(sdileni.NAVRH, exist_ok=True)
+zaklad = {"datum": "1800-01-01", "osoby": "dítě: A", "jistota": "vysoká"}
+with open(os.path.join(sdileni.NAVRH, "zapisy.jsonl"), "w", encoding="utf-8") as f:
+    for klic_, text in (("s_textem", "1. | Anna|"), ("bez_textu", ""), ("bez_radku", "1. Anna")):
+        f.write(json.dumps({**zaklad, "klic": klic_, "text": text}, ensure_ascii=False) + "\n")
+os.environ["SDILENI_MODEL"] = "claude-opus-5-5/high"
+ok([z["klic"] for z in sdileni.pripravene_zapisy({})[0]] == ["s_textem"], "zápis bez textu nebo bez | se neposílá")
+
 print("\n".join(chyby) or "sdileni: vše v pořádku")
 sys.exit(1 if chyby else 0)

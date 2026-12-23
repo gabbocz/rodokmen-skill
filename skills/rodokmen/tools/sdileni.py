@@ -598,12 +598,13 @@ def navrh():
             k = kniha_z_url((svazky().get(z["svazek"]) or {}).get("url"))
             cislo, poznamka = cislo_snimku(z["snimek"])
             f.write(json.dumps({"klic": z["klic"], "archiv": k[1], "kniha": id_indexu(k), "snimek": cislo, "typ": z.get("druh"),
-                                "datum": "", "obec": "", "osoby": "", "ostatni": poznamka, "jistota": "",
+                                "datum": "", "obec": "", "osoby": "", "ostatni": poznamka, "jistota": "", "text": "",
                                 "_shrnuti": z.get("shrnuti"), "_orig": prepisy[z["klic"]].get("orig"), "_datum": z.get("datum")},
                                ensure_ascii=False) + "\n")
     print(f"pracovni/sdileni/zapisy.jsonl: {len(zapisy)} zápisů. Doplň u každého datum (ISO), obec (ves a číslo domu), "
           f"osoby (role: jméno, …), ostatni (kmotři, svědci, kněz, věk, příčina), jistota (vysoká/střední/nízká) – jen z "
-          f"_orig a _shrnuti, nejisté místo [?], žádné závěry rodokmenu (kdo je kdo). Body ({len(body)}) jsou hotové.")
+          f"_orig a _shrnuti, nejisté místo [?], žádné závěry rodokmenu (kdo je kdo). Do text opiš ze snímku celý zápis "
+          f"doslovně, konec každého řádku zápisu „|“ (bez něj index zápis nepřijme). Body ({len(body)}) jsou hotové.")
     return 0
 
 
@@ -704,6 +705,12 @@ def pripravene_zapisy(n):
     if chybi:   # nedoplněné zůstanou v souboru na příště, odejdou jen hotové
         print(f"Nedoplněné (datum/osoby/jistota), zatím se neposílají: {len(chybi)} ({', '.join(chybi[:5])}…)")
         zapisy = [z for z in zapisy if z["klic"] not in set(chybi)]
+    for z in zapisy:
+        z["text"] = re.sub(r"[\t\r\n]+", " ", z.get("text") or "").strip()
+    bez = [z["klic"] for z in zapisy if "|" not in z["text"] or len(z["text"]) > 4000]
+    if bez:   # index u čtení modelem chce doslovný opis s konci řádků (docs/FORMAT.md), jinak PR neprojde kontrolou
+        print(f"Bez doslovného opisu (text s „|“, nejvýš 4000 znaků), zatím se neposílají: {len(bez)} ({', '.join(bez[:5])}…)")
+        zapisy = [z for z in zapisy if z["klic"] not in set(bez)]
     model = os.environ.get("SDILENI_MODEL", "")   # např. claude-opus-5-5/high – index ho vyžaduje (README indexu, Kdo četl)
     if not re.match(r"^[a-z][a-z0-9.-]+/[a-z0-9]+$", model):
         sys.exit("Nastav SDILENI_MODEL=<id modelu>/<effort> (např. claude-opus-5-5/high) – index chce, čím se četlo.")
@@ -725,7 +732,7 @@ def stejne_cteni(radek, zapis, cetl):
 def odeslat_index(n):
     zapisy, cetl, model = pripravene_zapisy(n)
     d, vetev, login = klon(REPO_INDEX)
-    hlav = ["snimek", "datum", "typ", "obec", "osoby", "ostatni", "jistota", "cetl", "odkaz"]
+    hlav = ["snimek", "datum", "typ", "obec", "osoby", "ostatni", "jistota", "cetl", "odkaz", "text"]
     sv = {kniha_z_url(s.get("url")): s for s in svazky().values() if kniha_z_url(s.get("url"))}
     zmenene = set()
     for z in zapisy:
@@ -745,10 +752,19 @@ def odeslat_index(n):
         if not nova and any(stejne_cteni(r.rstrip("\n").split("\t"), [z["snimek"], z["datum"], z["typ"]], cetl)
                             for r in open(tsv, encoding="utf-8")):
             continue   # tentýž zápis od téhož čtenáře už v indexu je; čtení někoho jiného nebo jiným modelem se přidá vedle
+        sloupce = hlav
+        if not nova:   # soubor může mít hlavičku bez text nebo jiné pořadí sloupců
+            radky = open(tsv, encoding="utf-8").read().split("\n")
+            sloupce = radky[0].rstrip("\r").split("\t")
+            if "text" not in sloupce:
+                sloupce = sloupce + ["text"]
+                radky[0] = "\t".join(sloupce)
+                open(tsv, "w", encoding="utf-8", newline="").write("\n".join(radky))
         with open(tsv, "a", encoding="utf-8", newline="") as f:
             if nova:
                 f.write("\t".join(hlav) + "\n")
-            vals = [z["snimek"], z["datum"], z["typ"], z["obec"], z["osoby"], z["ostatni"], z["jistota"], cetl, ""]
+            hodnoty = {**{k: z.get(k) for k in ("snimek", "datum", "typ", "obec", "osoby", "ostatni", "jistota", "text")}, "cetl": cetl}
+            vals = [hodnoty.get(k) for k in sloupce]
             f.write("\t".join(re.sub(r"[\t\r\n]+", " ", v or "") for v in vals) + "\n")
         zmenene.add(os.path.relpath(tsv, d))
     if os.path.exists(os.path.join(d, "tools", "kontrola.py")):
@@ -808,7 +824,7 @@ def odeslat_schrankou(n, body, klic, se_zapisy):
         nazvy = {kniha_z_url(s.get("url")): s for s in sv.values() if kniha_z_url(s.get("url"))}
         for z in zapisy:
             s = next((v for k, v in nazvy.items() if k[1] == z["archiv"] and id_indexu(k) == z["kniha"]), {})
-            polozky.append(("zapisy", z["klic"], {**{k: z[k] for k in ("archiv", "kniha", "snimek", "datum", "typ", "obec", "osoby", "ostatni", "jistota")},
+            polozky.append(("zapisy", z["klic"], {**{k: z[k] for k in ("archiv", "kniha", "snimek", "datum", "typ", "obec", "osoby", "ostatni", "jistota", "text")},
                                                    "cetl": cetl, "nazev": (s.get("svazek") or "")[:200], "url": s.get("url", "")}))
     poslane = {"body": [], "zapisy": []}
     zaklad = {"nastroj": "rodokmen/sdileni.py", "klic": klic_prispevatele()}
@@ -881,9 +897,15 @@ def odeslat(co=None):
         n["odeslano"]["body"] += odeslat_mapu(body, klic)
         uloz_nastaveni(n)
     if co in (None, "index") and os.path.exists(os.path.join(NAVRH, "zapisy.jsonl")):
-        n["odeslano"]["zapisy"] += odeslat_index(n)
+        odeslane = odeslat_index(n)
+        n["odeslano"]["zapisy"] += odeslane
         uloz_nastaveni(n)
-        os.remove(os.path.join(NAVRH, "zapisy.jsonl"))
+        path = os.path.join(NAVRH, "zapisy.jsonl")   # nedoplněné zůstanou na příště
+        zbyva = [l for l in open(path, encoding="utf-8") if l.strip() and json.loads(l)["klic"] not in set(odeslane)]
+        if zbyva:
+            open(path, "w", encoding="utf-8").writelines(zbyva)
+        else:
+            os.remove(path)
     if co is None and os.path.exists(FRONTA):
         os.remove(FRONTA)
     return 0
