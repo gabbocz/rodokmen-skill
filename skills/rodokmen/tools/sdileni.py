@@ -647,6 +647,13 @@ def pr(d, vetev, login, repo, titulek, telo, soubory):
     return gh("pr", "create", "--repo", repo, "--base", "main", "--head", f"{login}:{vetev}", "--title", titulek, "--body", telo, cwd=d)
 
 
+def signatura(s, k):
+    """Signatura knihy pro mapu; ARON ji má až za názvem sbírky („Sbírka matrik …, sign.: 4-9 (poř.č. …)“)."""
+    nazev = s.get("svazek") or k[2]
+    m = re.search(r"sign\.:?\s*([^\s,(]+)", nazev)
+    return (m.group(1) if m else nazev.split(",")[0].strip())[:120]
+
+
 def odeslat_mapu(body, klic):
     sv = svazky()
     d, vetev, login = klon(REPO_MAPA)
@@ -660,7 +667,7 @@ def odeslat_mapu(body, klic):
         if os.path.exists(path):
             vol = json.load(open(path, encoding="utf-8"))
         else:
-            podpis = (s.get("svazek") or k[2]).split(",")[0].strip()
+            podpis = signatura(s, k)
             vol = {"schema": 1, "archive": k[0], "portal": PORTAL_MAPY[k[0]],
                    "portal_id": k[2], "url": s.get("url"), "signature": podpis,
                    "parish": re.sub(r"\s+\d+\w*$", "", podpis) or podpis, "records": {}, "points": [],
@@ -788,7 +795,7 @@ def ma_github():
 
 
 SCHRANKA_LIMITY = {"body": 500, "zapisy": 200, "bajtu": 240 * 1024, "knih": 15}
-# schránka: 500 bodů, 200 zápisů, 256 kB; každá kniha je pro ni pár dotazů na GitHub, víc než ~20 knih najednou skončí chybou 500
+# schránka: 500 bodů, 200 zápisů, 256 kB; nejvýš 15 knih, mapa a index dohromady (jinak chyba 413)
 
 
 def klic_prispevatele():
@@ -813,7 +820,7 @@ def odeslat_schrankou(n, body, klic, se_zapisy):
         if not k or not k[0]:
             continue
         p = {x: b[x] for x in ("scan", "type", "year", "year_to", "months", "page", "place", "letters", "note") if b.get(x) not in (None, "")}
-        p.update(archive=k[0], portal_id=k[2], signature=(s.get("svazek") or k[2]).split(",")[0].strip()[:120], url=s.get("url"))
+        p.update(archive=k[0], portal_id=k[2], signature=signatura(s, k), url=s.get("url"))
         if str(s.get("snimku", "")).isdigit():
             p["scans"] = int(s["snimku"])
         if rozsahy := rozsah_svazku(s):
@@ -833,7 +840,7 @@ def odeslat_schrankou(n, body, klic, se_zapisy):
         for pol in list(polozky):
             druh, _, p = pol
             kniha_ = (p.get("archive") or p.get("archiv"), p.get("portal_id") or p.get("kniha"))
-            if len(data[druh]) >= SCHRANKA_LIMITY[druh] or                     (kniha_ not in knihy[druh] and len(knihy[druh]) >= SCHRANKA_LIMITY["knih"]):
+            if len(data[druh]) >= SCHRANKA_LIMITY[druh] or                     (kniha_ not in knihy[druh] and sum(map(len, knihy.values())) >= SCHRANKA_LIMITY["knih"]):
                 continue
             knihy[druh].add(kniha_)
             data[druh].append(p)
